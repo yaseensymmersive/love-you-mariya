@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#07060a">
+<title>Love you Mariya</title>
+<style>
+  html, body { margin: 0; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; height: 100%; background: #07060a; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Portrait made of the words Love you Mariya"></canvas>
+<script>
+// ---------------- SETTINGS ----------------
+const PHRASE  = "LOVE YOU MARIYA ♥ ";        // the small characters, repeated across the picture
+const TITLE   = ["LOVE YOU", "MARIYA ♥"];    // big words shown first (wide screens)
+const TITLE_TALL = ["LOVE", "YOU", "MARIYA", "♥"];                   // same, on phones
+const PHOTO   = "photo.jpg";
+const FACE    = { x: .498, y: .26 };         // where the face is in the photo, 0-1
+const ZOOM    = .625;                        // part of the photo's height shown on wide screens (smaller = closer)
+const DETAIL  = 1e6;                         // bigger = more, smaller letters
+const CELL_W  = 6, CELL_H = 9, FONT = 10;
+const RADIUS  = 105;                         // mouse / finger reach
+const TITLE_SECONDS = 4.2;                   // how long the big words stay
+// eyes in the photo, for blinking: [centre x, centre y, half width, half height] as 0-1. [] = no blinking
+const EYES = [[.4234, .2344, .0290, .0177], [.5340, .2177, .0328, .0194]];
+// ------------------------------------------
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d", { alpha: false });
+let W, H, S, COLS, ROWS, N, OX, OY;              // drawing size, pixel scale, letter grid
+let hx, hy, tx, ty, x, y, vx, vy, delay, gi, lid, inTitle, photoCol, roseCol, shutPhoto, shutRose;
+const chars = [...PHRASE], glyphs = [...new Set(chars)].filter(c => c !== " ");
+
+function layout() {                              // cover the whole window, whatever its shape
+  const cw = Math.max(1, innerWidth), ch = Math.max(1, innerHeight), k = Math.sqrt(DETAIL / (cw * ch));
+  W = cw * k; H = ch * k;
+  cv.width = Math.round(cw * Math.min(3, Math.max(1, devicePixelRatio || 1))); S = cv.width / W;
+  cv.height = Math.round(H * S);
+  COLS = Math.ceil(W / CELL_W); ROWS = Math.ceil(H / CELL_H); N = COLS * ROWS;
+  OX = (W - COLS * CELL_W) / 2; OY = (H - ROWS * CELL_H) / 2;
+  [hx, hy, tx, ty, x, y, vx, vy, delay, lid] = Array.from({ length: 10 }, () => new Float32Array(N));
+  [gi, photoCol, roseCol, shutPhoto, shutRose] = Array.from({ length: 5 }, () => new Int16Array(N));
+  lid.fill(-1); inTitle = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const c = i % COLS, r = i / COLS | 0;
+    gi[i] = glyphs.indexOf(chars[(c + r * 5) % chars.length]);   // each row is shifted a little
+    hx[i] = OX + (c + .5) * CELL_W; hy[i] = OY + (r + .5) * CELL_H;
+  }
+}
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v)), smooth = t => t * t * (3 - 2 * t);
+
+// every (character, colour) is drawn once into an atlas, then copied each frame
+const palette = [], palIndex = new Map();
+function colour(r, g, b) {
+  const q = v => Math.round(clamp(v / 255) * 20) / 20 * 255 | 0, key = `rgb(${q(r)},${q(g)},${q(b)})`;
+  if (!palIndex.has(key)) { palIndex.set(key, palette.length); palette.push(key); }
+  return palIndex.get(key);
+}
+const HOT = colour(255, 110, 150), TITLE_COL = colour(255, 150, 175);
+const TW = 12, TH = 14, PER = 16;          // atlas tile size, colours per atlas row
+let atlas, tw, th;
+function buildAtlas() {
+  atlas = document.createElement("canvas");
+  tw = Math.ceil(TW * S); th = Math.ceil(TH * S);
+  atlas.width = glyphs.length * PER * tw; atlas.height = Math.ceil(palette.length / PER) * th;
+  const a = atlas.getContext("2d");
+  a.textAlign = "center"; a.textBaseline = "middle";
+  a.font = `bold ${FONT * S}px Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+  palette.forEach((c, p) => { a.fillStyle = c; glyphs.forEach((g, i) => a.fillText(g, (p % PER * glyphs.length + i + .5) * tw, ((p / PER | 0) + .5) * th)); });
+}
+
+function readPhoto(img) {
+  // average the photo down to one colour per character
+  const K = 4, t = document.createElement("canvas"); t.width = COLS * K; t.height = ROWS * K;
+  const g = t.getContext("2d", { willReadFrequently: true });
+  // choose the part of the photo to show: tall screens see more height, wide screens zoom in on the face
+  const asp = W / H, clampTo = (v, m) => Math.min(Math.max(v, 0), Math.max(0, m));
+  let sh = Math.min(img.height, img.height * ZOOM * Math.max(1, asp ** -.65)), sw = sh * asp;
+  if (sw > img.width) { sw = img.width; sh = sw / asp; }
+  const sx = clampTo(FACE.x * img.width - sw / 2, img.width - sw), sy = clampTo(FACE.y * img.height - sh * .42, img.height - sh);
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, sx, sy, sw, sh, 0, 0, t.width, t.height);
+  const d = g.getImageData(0, 0, t.width, t.height).data, rgb = new Float32Array(N * 3), lum = new Float32Array(N);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const i = r * COLS + c;
+    for (let v = 0; v < K; v++) for (let u = 0; u < K; u++) {
+      const p = ((r * K + v) * t.width + c * K + u) * 4;
+      for (let k = 0; k < 3; k++) rgb[i * 3 + k] += d[p + k] / (K * K);
+    }
+    lum[i] = (.299 * rgb[i * 3] + .587 * rgb[i * 3 + 1] + .114 * rgb[i * 3 + 2]) / 255;
+  }
+  const sorted = Float32Array.from(lum).sort(), lo = sorted[N * .02 | 0], hi = sorted[N * .985 | 0];
+  const tone = (L, i) => {
+    const c = i % COLS, r = i / COLS | 0;
+    const v = smooth(clamp((Math.hypot(sx + (c + .5) / COLS * sw - FACE.x * img.width, sy + (r + .5) / ROWS * sh - FACE.y * img.height) / (img.height * .625) - .32) / .6));
+    let b = clamp((L - lo) / (hi - lo)); b = b * .5 + smooth(b) * .5;
+    return .07 + .93 * b * (1 - .5 * v);            // never fully black, so the words stay unbroken
+  };
+  const set = (i, R, G, B, L, P, Q) => {
+    const b = tone(L, i), k = b * 1.22 / Math.max(L, .04);
+    P[i] = colour(R * k, G * k, B * k);
+    Q[i] = colour(255 * Math.min(1, b * 1.15), 205 * b * b + 40 * b, 215 * b * b + 55 * b);
+  };
+  for (let i = 0; i < N; i++) {
+    set(i, rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], lum[i], photoCol, roseCol);
+    shutPhoto[i] = photoCol[i]; shutRose[i] = roseCol[i];
+  }
+  for (const e of EYES) {
+    const ex = (e[0] * img.width - sx) / sw, ey = (e[1] * img.height - sy) / sh, rx = e[2] * img.width / sw, ry = e[3] * img.height / sh;
+    const cr = clamp(Math.round((ey + ry * 2.7) * ROWS), 0, ROWS - 1), cc = clamp(Math.round(ex * COLS), 0, COLS - 1), j = cr * COLS + cc;
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+      const dx = ((c + .5) / COLS - ex) / rx, dy = ((r + .5) / ROWS - ey) / ry;
+      if ((dx / 1.05) ** 2 + (dy / 1.3) ** 2 >= 1) continue;
+      const i = r * COLS + c, lash = Math.abs(dy - (.25 + .45 * (1 - dx * dx))) < .22 ? .35 : .92;
+      lid[i] = clamp((dy / 1.3 + 1) / 2);
+      set(i, rgb[j * 3] * lash, rgb[j * 3 + 1] * lash, rgb[j * 3 + 2] * lash, lum[j] * lash, shutPhoto, shutRose);
+    }
+  }
+}
+
+function layoutTitle() {
+  // find positions inside the big words; characters fly there first
+  const words = W / H < .8 ? TITLE_TALL : TITLE, tW = Math.round(W), tH = Math.round(H);
+  const t = document.createElement("canvas"); t.width = tW; t.height = tH;
+  const g = t.getContext("2d", { willReadFrequently: true });
+  g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = "#fff";
+  let fs = 220; const font = () => g.font = `900 ${fs}px "Arial Black", Arial, "DejaVu Sans", sans-serif`;
+  font(); while (fs > 20 && (Math.max(...words.map(l => g.measureText(l).width)) > W * .86 || words.length * fs * 1.15 > H * .8)) { fs -= 4; font(); }
+  words.forEach((l, i) => g.fillText(l, W / 2, H / 2 + (i - (words.length - 1) / 2) * fs * 1.15));
+  const d = g.getImageData(0, 0, tW, tH).data, spots = [];
+  for (let r = 0; r < tH; r += 9) for (let c = 0; c < tW; c += 7) if (d[(r * tW + c) * 4 + 3] > 128) spots.push(c, r);
+  const order = []; for (let i = 0; i < N; i++) if (gi[i] >= 0) order.push(i);
+  for (let i = order.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [order[i], order[j]] = [order[j], order[i]]; }
+  inTitle.fill(0);
+  for (let k = 0; k < order.length && k * 2 < spots.length; k++) { const i = order[k]; tx[i] = spots[k * 2]; ty[i] = spots[k * 2 + 1]; inTitle[i] = 1; }
+}
+
+let time = 0, blinkAt = 0, rose = false, bursts = [];
+const pointers = new Map();                      // the mouse, or every finger on the screen
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function restart(settled = calm) {
+  time = settled ? 1e3 : 0; blinkAt = time + TITLE_SECONDS + 5;
+  layoutTitle();
+  for (let i = 0; i < N; i++) {
+    const a = Math.random() * 6.283, q = 300 + Math.random() * 700;
+    x[i] = settled ? hx[i] : W / 2 + Math.cos(a) * q; y[i] = settled ? hy[i] : H / 2 + Math.sin(a) * q;
+    vx[i] = vy[i] = 0;
+    delay[i] = TITLE_SECONDS + (hy[i] / H) * 1.3 + Math.random() * .7;
+  }
+}
+
+function step(s) {                                    // s = 1 at 60 fps
+  time += s / 60;
+  const damp = Math.pow(.82, s), pts = [...pointers.values()];
+  for (let i = 0; i < N; i++) {
+    if (gi[i] < 0) continue;
+    const home = time >= delay[i];
+    if (!home && !inTitle[i]) continue;               // waits off-stage until the portrait forms
+    let ax = ((home ? hx[i] : tx[i]) - x[i]) * .04, ay = ((home ? hy[i] : ty[i]) - y[i]) * .04;
+    for (const m of pts) {
+      const dx = x[i] - m.x, dy = y[i] - m.y, q = dx * dx + dy * dy;
+      if (q < m.r * m.r) {
+        const l = Math.sqrt(q) + .001, f = (1 - l / m.r) ** 2, ux = dx / l, uy = dy / l;
+        ax += (ux * 4.2 - uy * 1.6 + m.vx * .1) * f; ay += (uy * 4.2 + ux * 1.6 + m.vy * .1) * f;
+      }
+    }
+    for (const b of bursts) {
+      const dx = x[i] - b.x, dy = y[i] - b.y, l = Math.hypot(dx, dy) + .001, f = clamp(1 - l / 270);
+      vx[i] += dx / l * f * 30; vy[i] += dy / l * f * 30;
+    }
+    vx[i] = (vx[i] + ax * s) * damp; vy[i] = (vy[i] + ay * s) * damp;
+    x[i] += vx[i] * s; y[i] += vy[i] * s;
+  }
+  bursts = []; for (const m of pts) { m.vx *= .8; m.vy *= .8; }
+}
+
+function draw() {
+  let u = (time - blinkAt) / .26, p = 0;
+  if (u >= 1) blinkAt = time + 3.5 + Math.random() * 4;
+  else if (u > 0) p = smooth(u < .4 ? u / .4 : u < .55 ? 1 : (1 - u) / .45);
+  const open = rose ? roseCol : photoCol, shut = rose ? shutRose : shutPhoto;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#07060a"; ctx.fillRect(0, 0, cv.width, cv.height);
+  for (let i = 0; i < N; i++) {
+    const g = gi[i]; if (g < 0) continue;
+    const home = time >= delay[i]; if (!home && !inTitle[i]) continue;
+    let c;
+    if (!home) c = TITLE_COL;
+    else if (Math.abs(x[i] - hx[i]) + Math.abs(y[i] - hy[i]) > 9) c = HOT;
+    else c = lid[i] >= 0 && 1.25 * p > lid[i] + .1 ? shut[i] : open[i];
+    ctx.drawImage(atlas, (c % PER * glyphs.length + g) * tw, (c / PER | 0) * th, tw, th, Math.round(x[i] * S - tw / 2), Math.round(y[i] * S - th / 2), tw, th);
+  }
+}
+
+const at = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; };
+const TOUCH_RADIUS = 150;                        // fingers cover more than a mouse pointer
+const fingers = () => [...pointers.values()].filter(m => m.touch).length;
+let taps = 0, lastTap = 0, tapAt = null, most = 0;
+addEventListener("pointermove", e => {
+  let m = pointers.get(e.pointerId); const p = at(e);
+  if (!m) { if (e.pointerType !== "mouse") return; pointers.set(e.pointerId, m = { ...p, vx: 0, vy: 0, r: RADIUS }); }
+  m.vx = p.x - m.x; m.vy = p.y - m.y; m.x = p.x; m.y = p.y;
+});
+addEventListener("pointerdown", e => {
+  const p = at(e), touch = e.pointerType !== "mouse";
+  pointers.set(e.pointerId, { ...p, vx: 0, vy: 0, r: touch ? TOUCH_RADIUS : RADIUS, touch, down: performance.now(), x0: p.x, y0: p.y });
+  most = Math.max(most, touch ? fingers() : 1);
+  bursts.push(p);
+});
+addEventListener("pointerup", e => {
+  const m = pointers.get(e.pointerId), touch = e.pointerType !== "mouse", now = performance.now();
+  if (touch) pointers.delete(e.pointerId);
+  const tap = m && m.down && now - m.down < 300 && Math.hypot(m.x - m.x0, m.y - m.y0) < 30;
+  if (touch && fingers()) return;                // wait until every finger is up
+  if (tap && most === 2 && touch) { rose = !rose; taps = 0; }                     // two-finger tap: colours
+  else if (tap && most === 1) {                                                   // double tap: replay
+    taps = now - lastTap < 350 && tapAt && Math.hypot(m.x - tapAt.x, m.y - tapAt.y) < 80 ? taps + 1 : 1;
+    lastTap = now; tapAt = { x: m.x, y: m.y };
+    if (taps === 2) { taps = 0; restart(); }
+  } else taps = 0;
+  most = 0;
+});
+addEventListener("pointercancel", e => { pointers.delete(e.pointerId); if (!fingers()) most = 0; });
+document.documentElement.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") pointers.delete(e.pointerId); });
+addEventListener("blur", () => { pointers.clear(); most = 0; });
+addEventListener("contextmenu", e => e.preventDefault());
+for (const t of ["touchstart", "touchmove"]) cv.addEventListener(t, e => e.preventDefault(), { passive: false });   // no scroll or zoom on iPhone
+addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "r") restart();
+  else if (k === "c") rose = !rose;
+  else if (k === "f") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+});
+
+
+
+const img = new Image();
+function build(settled) { layout(); readPhoto(img); buildAtlas(); restart(settled); }
+img.onerror = () => console.error("Could not load " + PHOTO + ". Start the page with run_localhost.command.");
+img.onload = () => {
+  build();
+  let wait; addEventListener("resize", () => { clearTimeout(wait); wait = setTimeout(() => build(time > TITLE_SECONDS + 2 || calm), 150); });
+  let last = performance.now();
+  (function loop(now) { if (!window.__manual) { step(clamp((now - last) / 16.667, .2, 3)); draw(); } last = now; requestAnimationFrame(loop); })(last);
+  window.__ready = true;
+};
+img.src = PHOTO;
+</script>
+</body>
+</html>
