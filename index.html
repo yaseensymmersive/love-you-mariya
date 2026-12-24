@@ -141,12 +141,14 @@ function layoutTitle() {
 let time = 0, blinkAt = 0, rose = false, bursts = [];
 const pointers = new Map();                      // the mouse, or every finger on the screen
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-function restart(settled = calm) {
+let gentle = calm;                               // reduced-motion phones: fade instead of flying
+function restart(settled = false, soft = false) {
+  gentle = soft;
   time = settled ? 1e3 : 0; blinkAt = time + TITLE_SECONDS + 5;
   layoutTitle();
   for (let i = 0; i < N; i++) {
     const a = Math.random() * 6.283, q = 300 + Math.random() * 700;
-    x[i] = settled ? hx[i] : W / 2 + Math.cos(a) * q; y[i] = settled ? hy[i] : H / 2 + Math.sin(a) * q;
+    x[i] = settled ? hx[i] : soft ? tx[i] : W / 2 + Math.cos(a) * q; y[i] = settled ? hy[i] : soft ? ty[i] : H / 2 + Math.sin(a) * q;
     vx[i] = vy[i] = 0;
     delay[i] = TITLE_SECONDS + (hy[i] / H) * 1.3 + Math.random() * .7;
   }
@@ -159,6 +161,7 @@ function step(s) {                                    // s = 1 at 60 fps
     if (gi[i] < 0) continue;
     const home = time >= delay[i];
     if (!home && !inTitle[i]) continue;               // waits off-stage until the portrait forms
+    if (gentle && home && time - s / 60 < delay[i]) { x[i] = hx[i]; y[i] = hy[i]; vx[i] = vy[i] = 0; }
     let ax = ((home ? hx[i] : tx[i]) - x[i]) * .04, ay = ((home ? hy[i] : ty[i]) - y[i]) * .04;
     for (const m of pts) {
       const dx = x[i] - m.x, dy = y[i] - m.y, q = dx * dx + dy * dy;
@@ -178,6 +181,7 @@ function step(s) {                                    // s = 1 at 60 fps
 }
 
 function draw() {
+  ctx.globalAlpha = 1;
   let u = (time - blinkAt) / .26, p = 0;
   if (u >= 1) blinkAt = time + 3.5 + Math.random() * 4;
   else if (u > 0) p = smooth(u < .4 ? u / .4 : u < .55 ? 1 : (1 - u) / .45);
@@ -191,6 +195,7 @@ function draw() {
     if (!home) c = TITLE_COL;
     else if (Math.abs(x[i] - hx[i]) + Math.abs(y[i] - hy[i]) > 9) c = HOT;
     else c = lid[i] >= 0 && 1.25 * p > lid[i] + .1 ? shut[i] : open[i];
+    if (gentle) ctx.globalAlpha = home ? clamp((time - delay[i]) / .7) : Math.min(clamp(time / 1.2), clamp((delay[i] - time) / .5));
     ctx.drawImage(atlas, (c % PER * glyphs.length + g) * tw, (c / PER | 0) * th, tw, th, Math.round(x[i] * S - tw / 2), Math.round(y[i] * S - th / 2), tw, th);
   }
 }
@@ -239,11 +244,12 @@ addEventListener("keydown", e => {
 
 
 const img = new Image();
-function build(settled) { layout(); readPhoto(img); buildAtlas(); restart(settled); }
+function build(settled) { layout(); readPhoto(img); buildAtlas(); restart(settled, calm); }
 img.onerror = () => console.error("Could not load " + PHOTO + ". Start the page with run_localhost.command.");
 img.onload = () => {
   build();
-  let wait; addEventListener("resize", () => { clearTimeout(wait); wait = setTimeout(() => build(time > TITLE_SECONDS + 2 || calm), 150); });
+  addEventListener("pageshow", e => { if (e.persisted) restart(false, calm); });   // coming back to the page replays it
+  let wait; addEventListener("resize", () => { clearTimeout(wait); wait = setTimeout(() => build(time > TITLE_SECONDS + 2), 150); });
   let last = performance.now();
   (function loop(now) { if (!window.__manual) { step(clamp((now - last) / 16.667, .2, 3)); draw(); } last = now; requestAnimationFrame(loop); })(last);
   window.__ready = true;
